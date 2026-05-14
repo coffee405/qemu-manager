@@ -34,6 +34,8 @@
 
 Rancher UI 扩展（Extension）是一个**打包的 Vue 库**，为 Rancher UI 提供额外的功能，用于扩展和增强 Rancher 管理界面。
 
+> **关键理解**：根据官方文档定义，Rancher 扩展本质上是**纯前端的 Vue 库**，运行在浏览器中。扩展本身不包含后端服务（如 Go、Node.js、Python 等）。数据的持久化存储通过 Kubernetes CRD（自定义资源）来实现 — 创建 CRD 后，Rancher 的 Steve API 会自动提供完整的 RESTful CRUD 能力。
+
 核心特点：
 - **独立开发**：开发者可以独立于 Rancher 本身进行扩展的编写、发布和维护
 - **运行时加载**：扩展可以被安装到运行中的 Rancher 系统中
@@ -347,15 +349,35 @@ export default class MyResource extends SteveModel {
 
 **模型命名覆盖**：不同产品可能使用同名 Kubernetes 资源但需要不同的模型。扩展的 `models/` 目录中的文件**会覆盖整个应用**中 `shell/models` 目录的同名文件。要限定模型的作用范围，可将文件放在以 vuex 模块 `namespace` 命名的子文件夹内。
 
-### Detail/Edit/List 自动注册
+### Detail/Edit/List 视图注册
 
-对于自定义资源类型（如 CRD），在对应目录中创建以资源类型命名的文件即可自动关联：
+对于 Kubernetes 资源类型（包括 CRD），有两种方式注册自定义视图：
+
+**方式一：自动导入（推荐）**
+
+在对应目录中创建以资源类型命名的文件即可自动关联：
 
 ```
 detail/your-custom-crd-name.vue  → 自定义详情视图
 edit/your-custom-crd-name.vue    → 自定义编辑/创建视图
 list/your-custom-crd-name.vue    → 自定义列表视图
 ```
+
+前提是在 `index.ts` 中调用了 `importTypes(plugin)`。
+
+**方式二：手动注册**
+
+```javascript
+plugin.register('list',   '资源类型ID', ListComponent);
+plugin.register('detail', '资源类型ID', DetailComponent);
+plugin.register('edit',   '资源类型ID', EditComponent);
+```
+
+> `edit` 视图同时用于**创建**和**编辑**资源，组件会收到 `mode` 参数（`create` / `edit` / `view`）以区分模式。
+
+### 关于 CRD 与数据存储
+
+根据官方文档，为 Kubernetes CRD 添加 UI 是 Rancher 扩展的核心用例之一（*"Add new UI for Kubernetes CRDs"*）。创建 CRD 后，Rancher 会通过 Steve API 自动提供 RESTful CRUD 能力，扩展前端可以通过 `$store` 直接操作数据。对于没有自定义 UI 的 CRD，Rancher 会提供标准的列表视图和 YAML 编辑功能。
 
 ---
 
@@ -868,6 +890,51 @@ plugin.register(type: String, id: String, component: Function);
 | `list` | 指定资源类型的列表渲染 |
 | `cloud-credential` | 云提供商凭证创建 UI |
 | `machine-config` | RKE2/K3s 配置页面的机器配置 UI |
+
+### 7.11 资源视图（Resource Views）
+
+扩展可以注册自定义 Vue 组件来覆盖特定 Kubernetes 资源类型的 UI 显示。对于没有自定义 UI 的 CRD，Rancher 会提供标准的列表视图和 YAML 编辑/查看功能。
+
+#### 三种视图类型
+
+**列表视图：**
+```javascript
+plugin.register('list', '资源类型ID', VueComponent);
+```
+
+**详情视图：**
+```javascript
+plugin.register('detail', '资源类型ID', VueComponent);
+```
+
+**编辑/配置视图：**
+```javascript
+plugin.register('edit', '资源类型ID', VueComponent);
+```
+
+> `edit` 视图同时用于**创建**和**编辑**资源，以及查看资源配置。组件会收到 `mode` 参数，指示当前是 `edit`、`create` 还是 `view` 模式。
+
+### 7.12 Auto-Import 文件夹（自动导入）
+
+使用 `importTypes(plugin)` 可以启用自动导入功能，基于文件夹名称自动生成组件注册代码，无需手动调用 `plugin.register()`。
+
+**在入口文件中启用：**
+```typescript
+import { importTypes } from '@rancher/auto-import';
+import { IPlugin } from '@shell/core/types';
+
+export default function(plugin: IPlugin): void {
+  importTypes(plugin); // 启用自动导入
+}
+```
+
+**文件夹到组件的映射**：文件夹名对应 `register` 方法的 `type` 参数，文件名（去掉 `.vue` 扩展名）作为组件的 `id`。例如创建 `list/namespace.vue` 等同于手动调用：
+
+```javascript
+plugin.register('list', 'namespace', NamespaceList);
+```
+
+**自动扫描的文件夹**：`list/`、`detail/`、`edit/`、`models/`、`chart/`、`cloud-credential/`、`dialog/`、`formatters/`、`l10n/`、`machine-config/`、`promptRemove/` 等。
 
 ---
 
@@ -1463,15 +1530,33 @@ yarn publish-pkgs -c -p -r <REGISTRY> -o <ORGANIZATION>
 
 ## 14. 性能优化
 
-> 官方文档此部分较简略，核心建议："请遵循本组中的章节来确保 UI 性能。"
+> 官方文档核心建议："To ensure UI performance is maintained please follow the sections in this group."
 
-### 14.1 资源缩放
+### 14.1 场景说明
 
-服务端分页（Server-Side Pagination）相关配置可在扩展中使用：
-- Table Columns 的 `paginationColumn` 参数（v2.13.0+）
-- `enableServerSidePagination` 扩展配置
+Rancher 可能连接到包含大量资源的集群（例如一个导入集群中有 10,000 个 Pod，或跨多个集群有 20,000 个节点）。
 
-### 14.2 最佳实践
+### 14.2 旧版 vs 新版方式
+
+| 方式 | 版本 | 行为 | 问题 |
+|------|------|------|------|
+| **旧版** | v2.12.0 之前 | 一次性通过 HTTP 获取某类型所有资源，通过 WebSocket 接收所有资源的更新 | 请求慢、内存占用高、每秒数百条 WebSocket 消息导致性能抖动 |
+| **新版** | v2.12.0+ | 列表只获取单页资源（服务端分页），类型仍然被 watch 但 UI 只在变更时收到一次通知后重新按原有过滤条件拉取 | 性能显著改善 |
+
+新版方式在 **Cluster Explorer** 中默认启用，其他区域在 v2.13.0 中更新。旧版方式可能在 v2.13.0 后逐步弃用。
+
+### 14.3 扩展开发者需要做什么
+
+扩展需要更新为使用新的通用组件和 Actions。详细检查清单参见：
+
+- **更新全局配置**：`/extensions/next/performance/scaling/global-config`
+- **更新列表**：`/extensions/next/performance/scaling/lists`
+- **更新 Select 组件**：`/extensions/next/performance/scaling/selects`
+- **更新请求**：`/extensions/next/performance/scaling/requests`
+
+> 上述更新仅适用于命中 Rancher 内部 **Steve API**（`/v1/<resource>` 和 `/k8s/clusters/<cluster id>/v1/...`）的请求。直接调用 Norman API 或 Kube API 的请求不需要更新。
+
+### 14.4 最佳实践
 
 - 使用**懒加载**导入组件：`component: () => import('./MyComponent.vue')`
 - 避免在扩展中包含过大的依赖
