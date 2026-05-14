@@ -379,6 +379,78 @@ plugin.register('edit',   '资源类型ID', EditComponent);
 
 根据官方文档，为 Kubernetes CRD 添加 UI 是 Rancher 扩展的核心用例之一（*"Add new UI for Kubernetes CRDs"*）。创建 CRD 后，Rancher 会通过 Steve API 自动提供 RESTful CRUD 能力，扩展前端可以通过 `$store` 直接操作数据。对于没有自定义 UI 的 CRD，Rancher 会提供标准的列表视图和 YAML 编辑功能。
 
+### Store 数据流与存储位置
+
+#### 三个内置 Store
+
+Rancher 扩展框架内置三个 Vuex Store 模块，每个对应不同的 API 后端：
+
+| Store 命名空间 | API 路径 | 后端 | 说明 |
+|-------------|---------|------|------|
+| `management` | `/v1` | **Steve API** | 管理平面的资源，包括 CRD |
+| `cluster` | `/k8s/clusters/<id>/v1` | **Steve API** | 集群范围内的 K8s 资源 |
+| `rancher` | `/v3` | **Norman API**（旧版） | 旧版 Rancher API，逐步弃用中 |
+
+#### 数据存储位置
+
+```
+用户浏览器 (Vuex Store 缓存)
+    ↓ HTTP 请求
+Rancher Server (Steve API — 聚合层)
+    ↓ Kubernetes API
+Kubernetes etcd (最终持久化存储)
+```
+
+**关键要点**：
+
+1. **数据最终存储在 Kubernetes etcd 中** — Rancher 没有独立的数据库。所有资源（包括 CRD）都通过 Kubernetes API 持久化到 etcd。
+
+2. **Steve API 是中间层** — 它不是独立的数据存储，而是对 Kubernetes API 的聚合和增强，添加了 Rancher 特有的元数据（关系映射、状态转换、字段重命名等）。
+
+3. **Vuex Store 是浏览器内存缓存** — `$store.state.management.types[type]` 中的数据只是 etcd 数据的浏览器端副本，页面刷新后会重新从 API 拉取。
+
+#### CRUD 操作对应的 HTTP 请求
+
+以 `management` store 为例（类型假设为 `qemu.rancher.io.virtualmachine`）：
+
+| Store 操作 | 实际 HTTP 请求 |
+|-----------|--------------|
+| `dispatch('management/findAll', { type })` | `GET /v1/qemu.rancher.io.virtualmachine` |
+| `dispatch('management/find', { type, id })` | `GET /v1/qemu.rancher.io.virtualmachine/{id}` |
+| `newResource.save()`（新建） | `POST /v1/qemu.rancher.io.virtualmachine` |
+| `existingResource.save()`（更新） | `PUT /v1/qemu.rancher.io.virtualmachine/{id}` |
+| `resource.remove()`（删除） | `DELETE /v1/qemu.rancher.io.virtualmachine/{id}` |
+
+对于 `cluster` store，路径前缀变为 `/k8s/clusters/<clusterId>/v1/`。
+
+#### WebSocket 实时更新
+
+Steve API 通过 WebSocket 提供实时资源变更推送（路径 `ws://.../v1/subscribe`）。当调用 `findAll` 后，store 自动建立 WebSocket 连接，监听该资源类型的 `resource.change` 和 `resource.remove` 事件，Vuex 中的数据会自动保持同步。
+
+#### 在组件中使用 Store
+
+```javascript
+// 读取所有资源（从浏览器缓存）
+this.$store.getters['management/all']('qemu.rancher.io.virtualmachine');
+
+// 按 ID 读取单个资源
+this.$store.getters['management/byId']('qemu.rancher.io.virtualmachine', 'my-vm');
+
+// 请求加载资源（触发 HTTP 请求 + WebSocket 监听）
+await this.$store.dispatch('management/findAll', {
+  type: 'qemu.rancher.io.virtualmachine',
+});
+
+// 通过 model 实例操作
+const vm = this.$store.getters['management/byId'](
+  'qemu.rancher.io.virtualmachine', 'my-vm'
+);
+vm.spec.vcpus = 8;
+await vm.save();    // PUT /v1/qemu.rancher.io.virtualmachine/my-vm
+
+await vm.remove();  // DELETE /v1/qemu.rancher.io.virtualmachine/my-vm
+```
+
 ---
 
 ## 6. 配置文件详解
