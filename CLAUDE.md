@@ -126,6 +126,16 @@ POST   /api/v1/vms/:id/restart     — Restart VM
 GET    /api/v1/vms/:id/console     — VNC/SPICE console info
 ```
 
+## Development Workflow
+
+- **每次修改前创建独立分支**：使用描述性的分支名（如 `feature/vm-console`、`fix/routing-config`），不要直接在 `main` 分支上开发
+- **完成后提交并推送**：commit message 使用英文，简洁描述修改内容
+- **在 CLAUDE.md 有变更时同步更新记忆系统** (`memory/` 目录)
+
+## Development Guidelines
+
+**在进行任何 Rancher 扩展开发时，必须优先参考项目中的 `rancher插件开发手册.md`**，该手册是从 Rancher 官方文档完整翻译整理的中文开发指南，涵盖所有 Extensions API、路由模式、LocationConfig、发布流程等。所有代码实现应符合手册中的 API 规范和最佳实践。
+
 ## Documentation Links
 
 - [Getting Started](https://extensions.rancher.io/extensions/next/extensions-getting-started)
